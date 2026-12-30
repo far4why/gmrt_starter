@@ -26,6 +26,9 @@ setup(
         'console_scripts': [
             'talker = gmrt_starter.talker:main',
             'listener = gmrt_starter.listener:main' ,
+            'cmd_vel_pub = gmrt_starter.cmd_vel_pub:main' ,
+            'cmd_vel_sub = gmrt_starter.cmd_vel_sub:main' ,
+            'pose_tracker = gmrt_starter.pose_tracker:main' ,
         ],
     },
 )
