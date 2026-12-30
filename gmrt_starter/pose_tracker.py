@@ -2,7 +2,7 @@ import math
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist, Pose
-
+from std_srvs.srv import Trigger
 
 class PoseTracker(Node):
     def __init__(self):
@@ -14,7 +14,11 @@ class PoseTracker(Node):
             10
         )
         self.publisher_ = self.create_publisher(Pose, 'robot_pose', 10)
-
+        self.reset_service = self.create_service(
+            Trigger,
+            'reset_pose',
+            self.reset_pose_callback
+        )
         # Robot's starting position (meters) and heading (radians)
         self.x = 0.0
         self.y = 0.0
@@ -38,7 +42,14 @@ class PoseTracker(Node):
         self.get_logger().info(
             f'Robot Pose -> x: {self.x:.2f} m, y: {self.y:.2f} m, yaw: {self.yaw:.2f} rad'
         )
-
+    def reset_pose_callback(self, request, response):
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.get_logger().info('pose reset to (0.00, 0.00, 0.00) via /reset_pose service')
+        response.success = True
+        response.message = 'Robot pose successfully reset to origin.'
+        return response
 
 def main(args=None):
     rclpy.init(args=args)
