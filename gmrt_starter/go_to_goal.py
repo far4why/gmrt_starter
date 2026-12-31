@@ -1,0 +1,103 @@
+import math
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist, Pose
+
+
+def normalize_angle(angle: float) -> float:
+    """Wrap angle to [-pi, pi]."""
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+class GoToGoalController(Node):
+    def __init__(self):
+        super().__init__('go_to_goal')
+
+        # Tunable ROS 2 parameters (change live via `ros2 param set`)
+        self.declare_parameter('goal_x', 3.0)
+        self.declare_parameter('goal_y', 2.0)
+        self.declare_parameter('kp_linear', 0.8)
+        self.declare_parameter('kp_angular', 2.5)
+        self.declare_parameter('max_linear', 1.0)
+        self.declare_parameter('max_angular', 2.0)
+        self.declare_parameter('goal_tolerance', 0.05)
+
+        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self.pose_sub = self.create_subscription(
+            Pose,
+            'robot_pose',
+            self.pose_callback,
+            10
+        )
+
+        # Current robot pose (starts at origin)
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.goal_reached = False
+
+        # Fixed 20 Hz control loop (dt = 0.05 s)
+        self.timer = self.create_timer(0.05, self.control_loop)
+        self.get_logger().info('GoToGoal controller started (20 Hz).')
+
+    def pose_callback(self, msg: Pose):
+        self.x = msg.position.x
+        self.y = msg.position.y
+        # Extract 2D yaw from quaternion (qz, qw)
+        self.yaw = normalize_angle(
+            2.0 * math.atan2(msg.orientation.z, msg.orientation.w)
+        )
+
+    def control_loop(self):
+        goal_x = self.get_parameter('goal_x').value
+        goal_y = self.get_parameter('goal_y').value
+        kp_v = self.get_parameter('kp_linear').value
+        kp_w = self.get_parameter('kp_angular').value
+        v_max = self.get_parameter('max_linear').value
+        w_max = self.get_parameter('max_angular').value
+        tol = self.get_parameter('goal_tolerance').value
+
+        dx = goal_x - self.x
+        dy = goal_y - self.y
+        distance = math.hypot(dx, dy)
+
+        cmd = Twist()
+
+        if distance < tol:
+            # Stop cleanly at the waypoint
+            self.cmd_pub.publish(cmd)
+            if not self.goal_reached:
+                self.get_logger().info(
+                    f'Goal reached! ({self.x:.2f}, {self.y:.2f}) within {tol:.2f} m'
+                )
+                self.goal_reached = True
+            return
+
+        self.goal_reached = False
+        desired_yaw = math.atan2(dy, dx)
+        heading_error = normalize_angle(desired_yaw - self.yaw)
+
+        # P-controller with heading-alignment scaling and velocity clamping
+        angular_cmd = clamp(kp_w * heading_error, -w_max, w_max)
+        alignment = max(0.0, math.cos(heading_error))
+        linear_cmd = clamp(kp_v * distance * alignment, 0.0, v_max)
+
+        cmd.linear.x = linear_cmd
+        cmd.angular.z = angular_cmd
+        self.cmd_pub.publish(cmd)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = GoToGoalController()
+    rclpy.spin(node)
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
