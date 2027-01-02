@@ -1,7 +1,8 @@
 import math
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist, Pose, TransformStamped
+from geometry_msgs.msg import Twist, Pose, PoseStamped, TransformStamped
+from nav_msgs.msg import Path
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
 
@@ -21,6 +22,7 @@ class PoseTracker(Node):
             10
         )
         self.publisher_ = self.create_publisher(Pose, 'robot_pose', 10)
+        self.path_pub = self.create_publisher(Path, 'robot_path', 10)
         self.tf_broadcaster = TransformBroadcaster(self)
         self.reset_service = self.create_service(
             Trigger,
@@ -33,6 +35,12 @@ class PoseTracker(Node):
         self.y = 0.0
         self.yaw = 0.0
         self.last_time = None
+
+        # Path trail state
+        self.path_msg = Path()
+        self.path_msg.header.frame_id = 'odom'
+        self.last_path_x = None
+        self.last_path_y = None
 
     def publish_state(self):
         now = self.get_clock().now().to_msg()
@@ -59,16 +67,31 @@ class PoseTracker(Node):
         t.transform.rotation.w = qw
         self.tf_broadcaster.sendTransform(t)
 
+        # 3. Append to /robot_path only if moved >= 2 cm (keeps RViz2 smooth)
+        if (
+            self.last_path_x is None
+            or math.hypot(self.x - self.last_path_x, self.y - self.last_path_y) >= 0.02
+        ):
+            ps = PoseStamped()
+            ps.header.stamp = now
+            ps.header.frame_id = 'odom'
+            ps.pose = pose_msg
+            self.path_msg.poses.append(ps)
+            self.last_path_x = self.x
+            self.last_path_y = self.y
+
+        self.path_msg.header.stamp = now
+        self.path_pub.publish(self.path_msg)
+
     def cmd_vel_callback(self, msg: Twist):
         current_time = self.get_clock().now()
         if self.last_time is None:
             dt = 0.0
         else:
             dt = (current_time - self.last_time).nanoseconds * 1e-9
-            dt = min(dt, 0.5)  # Clamp to prevent large jumps after idle gaps
+            dt = min(dt, 0.5)
         self.last_time = current_time
 
-        # Euler 2D unicycle integration
         self.yaw = normalize_angle(self.yaw + msg.angular.z * dt)
         self.x += msg.linear.x * math.cos(self.yaw) * dt
         self.y += msg.linear.x * math.sin(self.yaw) * dt
@@ -83,10 +106,13 @@ class PoseTracker(Node):
         self.y = 0.0
         self.yaw = 0.0
         self.last_time = None
+        self.path_msg.poses.clear()
+        self.last_path_x = None
+        self.last_path_y = None
         self.publish_state()
-        self.get_logger().info('Pose reset to (0.00, 0.00, 0.00) via /reset_pose')
+        self.get_logger().info('Pose and path reset to (0.00, 0.00, 0.00) via /reset_pose')
         response.success = True
-        response.message = 'Robot pose successfully reset to origin.'
+        response.message = 'Robot pose and path successfully reset to origin.'
         return response
 
 

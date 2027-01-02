@@ -1,7 +1,8 @@
 import math
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist, Pose
+from rclpy.parameter import Parameter
+from geometry_msgs.msg import Twist, Pose, PoseStamped
 
 
 def normalize_angle(angle: float) -> float:
@@ -17,7 +18,7 @@ class GoToGoalController(Node):
     def __init__(self):
         super().__init__('go_to_goal')
 
-        # Tunable ROS 2 parameters (change live via `ros2 param set`)
+        # Tunable ROS 2 parameters
         self.declare_parameter('goal_x', 3.0)
         self.declare_parameter('goal_y', 2.0)
         self.declare_parameter('kp_linear', 0.8)
@@ -33,8 +34,14 @@ class GoToGoalController(Node):
             self.pose_callback,
             10
         )
+        # Listen to RViz2's "2D Goal Pose" tool
+        self.goal_sub = self.create_subscription(
+            PoseStamped,
+            'goal_pose',
+            self.goal_pose_callback,
+            10
+        )
 
-        # Current robot pose (starts at origin)
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
@@ -42,15 +49,24 @@ class GoToGoalController(Node):
 
         # Fixed 20 Hz control loop (dt = 0.05 s)
         self.timer = self.create_timer(0.05, self.control_loop)
-        self.get_logger().info('GoToGoal controller started (20 Hz).')
+        self.get_logger().info('GoToGoal controller started (20 Hz). Listening on /goal_pose.')
 
     def pose_callback(self, msg: Pose):
         self.x = msg.position.x
         self.y = msg.position.y
-        # Extract 2D yaw from quaternion (qz, qw)
         self.yaw = normalize_angle(
             2.0 * math.atan2(msg.orientation.z, msg.orientation.w)
         )
+
+    def goal_pose_callback(self, msg: PoseStamped):
+        new_x = float(msg.pose.position.x)
+        new_y = float(msg.pose.position.y)
+        self.set_parameters([
+            Parameter('goal_x', Parameter.Type.DOUBLE, new_x),
+            Parameter('goal_y', Parameter.Type.DOUBLE, new_y),
+        ])
+        self.goal_reached = False
+        self.get_logger().info(f'New RViz2 goal received: ({new_x:.2f}, {new_y:.2f})')
 
     def control_loop(self):
         goal_x = self.get_parameter('goal_x').value
@@ -68,7 +84,6 @@ class GoToGoalController(Node):
         cmd = Twist()
 
         if distance < tol:
-            # Stop cleanly at the waypoint
             self.cmd_pub.publish(cmd)
             if not self.goal_reached:
                 self.get_logger().info(
@@ -81,7 +96,6 @@ class GoToGoalController(Node):
         desired_yaw = math.atan2(dy, dx)
         heading_error = normalize_angle(desired_yaw - self.yaw)
 
-        # P-controller with heading-alignment scaling and velocity clamping
         angular_cmd = clamp(kp_w * heading_error, -w_max, w_max)
         alignment = max(0.0, math.cos(heading_error))
         linear_cmd = clamp(kp_v * distance * alignment, 0.0, v_max)
