@@ -3,6 +3,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from geometry_msgs.msg import Twist, Pose, PoseStamped
+from std_msgs.msg import Bool
 
 
 def normalize_angle(angle: float) -> float:
@@ -41,15 +42,25 @@ class GoToGoalController(Node):
             self.goal_pose_callback,
             10
         )
+        # Listen to hardware IR E-Stop from serial_bridge
+        self.obstacle_sub = self.create_subscription(
+            Bool,
+            'obstacle_detected',
+            self.obstacle_callback,
+            10
+        )
 
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
         self.goal_reached = False
+        self.obstacle_detected = False
 
         # Fixed 20 Hz control loop (dt = 0.05 s)
         self.timer = self.create_timer(0.05, self.control_loop)
-        self.get_logger().info('GoToGoal controller started (20 Hz). Listening on /goal_pose.')
+        self.get_logger().info(
+            'GoToGoal controller started (20 Hz). Listening on /goal_pose and /obstacle_detected.'
+        )
 
     def pose_callback(self, msg: Pose):
         self.x = msg.position.x
@@ -68,7 +79,22 @@ class GoToGoalController(Node):
         self.goal_reached = False
         self.get_logger().info(f'New RViz2 goal received: ({new_x:.2f}, {new_y:.2f})')
 
+    def obstacle_callback(self, msg: Bool):
+        if msg.data != self.obstacle_detected:
+            self.obstacle_detected = msg.data
+            if self.obstacle_detected:
+                self.get_logger().warn('E-Stop triggered by IR sensor! Halting robot.')
+            else:
+                self.get_logger().info('Obstacle cleared. Resuming navigation.')
+
     def control_loop(self):
+        cmd = Twist()
+
+        # Priority 1: Hardware E-Stop override
+        if self.obstacle_detected:
+            self.cmd_pub.publish(cmd)
+            return
+
         goal_x = self.get_parameter('goal_x').value
         goal_y = self.get_parameter('goal_y').value
         kp_v = self.get_parameter('kp_linear').value
@@ -80,8 +106,6 @@ class GoToGoalController(Node):
         dx = goal_x - self.x
         dy = goal_y - self.y
         distance = math.hypot(dx, dy)
-
-        cmd = Twist()
 
         if distance < tol:
             self.cmd_pub.publish(cmd)
@@ -108,9 +132,13 @@ class GoToGoalController(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = GoToGoalController()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':
