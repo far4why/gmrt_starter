@@ -32,6 +32,7 @@ setup(
             'cmd_vel_sub = gmrt_starter.cmd_vel_sub:main' ,
             'pose_tracker = gmrt_starter.pose_tracker:main' ,
             'go_to_goal = gmrt_starter.go_to_goal:main' ,
+            'serial_bridge = gmrt_starter.serial_bridge:main',
         ],
     },
 )
